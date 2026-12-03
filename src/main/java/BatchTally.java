@@ -1,4 +1,5 @@
 import java.io.*;
+import java.nio.charset.Charset;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -29,15 +30,14 @@ public class BatchTally {
         switch (cmd) {
             case "generate" -> generate();
             case "stress" -> stress(args.length > 1 ? Integer.parseInt(args[1]) : 200,
-                                    args.length > 2 ? Integer.parseInt(args[2]) : 16);
+                    args.length > 2 ? Integer.parseInt(args[2]) : 16);
             default -> new BatchTally().runOnce();
         }
     }
 
     // Read one log file and add its records to the shared tallies.
     void processFile(Path f) {
-        try {
-            BufferedReader r = openLog(f);
+        try (BufferedReader r = openLog(f)) {
             String line;
             while ((line = r.readLine()) != null) {
                 String[] p = line.split(",");
@@ -86,11 +86,17 @@ public class BatchTally {
     }
 
     static BufferedReader openLog(Path f) throws IOException {
+        BufferedReader reader = Files.newBufferedReader(f, Charset.defaultCharset());
         READERS_OPENED.incrementAndGet();
-        return new BufferedReader(new FileReader(f.toFile())) {
+        return new BufferedReader(reader) {
+            private boolean closed;
+
             @Override public void close() throws IOException {
-                READERS_CLOSED.incrementAndGet();
-                super.close();
+                if (!closed) {
+                    super.close();
+                    closed = true;
+                    READERS_CLOSED.incrementAndGet();
+                }
             }
         };
     }
