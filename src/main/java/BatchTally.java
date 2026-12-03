@@ -16,7 +16,7 @@ public class BatchTally {
     static final int RECORDS_PER_FILE = 60;
     static final Path DATA = Paths.get("data");
 
-    // Shared tallies. These are final, so they are safe to share... right?
+    // Driver totals are merged by the coordinating thread.
     final Map<String, Long> totals = new HashMap<>();   // pesewas earned per driver
     long poolFares = 0;                                   // pool fares collected, for the pool report
     final List<String> warnings = new ArrayList<>();     // one settlement note per pool trip
@@ -35,8 +35,14 @@ public class BatchTally {
         }
     }
 
-    // Read one log file and add its records to the shared tallies.
-    void processFile(Path f) throws IOException, InterruptedException {
+    private record FileResult(Map<String, Long> earnings) {
+        FileResult {
+            earnings = Map.copyOf(earnings);
+        }
+    }
+
+    private FileResult processFile(Path f) throws IOException, InterruptedException {
+        Map<String, Long> earnings = new HashMap<>();
         try (BufferedReader r = openLog(f)) {
             String line;
             while ((line = r.readLine()) != null) {
@@ -49,14 +55,15 @@ public class BatchTally {
                 String type = p[2];
                 long value = Long.parseLong(p[3]);
                 if (type.equals("STANDARD")) {
-                    totals.put(key, totals.getOrDefault(key, 0L) + value * 80 / 100);
+                    earnings.merge(key, value * 80 / 100, Long::sum);
                 } else if (type.equals("POOL")) {
-                    totals.put(key, totals.getOrDefault(key, 0L) + value * 70 / 100);
+                    earnings.merge(key, value * 70 / 100, Long::sum);
                     poolFares = poolFares + value;
                     addWarning("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
                 }
             }
         }
+        return new FileResult(earnings);
     }
 
     void addWarning(String msg) {
@@ -77,19 +84,18 @@ public class BatchTally {
 
     private void processFiles(List<Path> files, int threads)
             throws FileTaskException, InterruptedException, TimeoutException {
-        Map<Path, Future<Void>> tasks = new LinkedHashMap<>();
+        Map<Path, Future<FileResult>> tasks = new LinkedHashMap<>();
         try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
             long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(1);
             try {
                 for (Path file : files) {
-                    tasks.put(file, pool.submit(() -> {
-                        processFile(file);
-                        return null;
-                    }));
+                    tasks.put(file, pool.submit(() -> processFile(file)));
                 }
                 for (var task : tasks.entrySet()) {
                     try {
-                        task.getValue().get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                        FileResult result = task.getValue().get(
+                                deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                        result.earnings().forEach((driver, amount) -> totals.merge(driver, amount, Long::sum));
                     } catch (ExecutionException e) {
                         throw new FileTaskException(task.getKey(), e.getCause());
                     } catch (TimeoutException e) {
