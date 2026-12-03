@@ -16,7 +16,7 @@ public class BatchTally {
     static final int RECORDS_PER_FILE = 60;
     static final Path DATA = Paths.get("data");
 
-    // Driver totals are merged by the coordinating thread.
+    // Earnings and pool fare totals are merged by the coordinating thread.
     final Map<String, Long> totals = new HashMap<>();   // pesewas earned per driver
     long poolFares = 0;                                   // pool fares collected, for the pool report
     final List<String> warnings = new ArrayList<>();     // one settlement note per pool trip
@@ -35,7 +35,7 @@ public class BatchTally {
         }
     }
 
-    private record FileResult(Map<String, Long> earnings) {
+    private record FileResult(Map<String, Long> earnings, long poolFareSum) {
         FileResult {
             earnings = Map.copyOf(earnings);
         }
@@ -43,6 +43,7 @@ public class BatchTally {
 
     private FileResult processFile(Path f) throws IOException, InterruptedException {
         Map<String, Long> earnings = new HashMap<>();
+        long poolFareSum = 0;
         try (BufferedReader r = openLog(f)) {
             String line;
             while ((line = r.readLine()) != null) {
@@ -58,12 +59,12 @@ public class BatchTally {
                     earnings.merge(key, value * 80 / 100, Long::sum);
                 } else if (type.equals("POOL")) {
                     earnings.merge(key, value * 70 / 100, Long::sum);
-                    poolFares = poolFares + value;
+                    poolFareSum += value;
                     addWarning("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
                 }
             }
         }
-        return new FileResult(earnings);
+        return new FileResult(earnings, poolFareSum);
     }
 
     void addWarning(String msg) {
@@ -96,6 +97,7 @@ public class BatchTally {
                         FileResult result = task.getValue().get(
                                 deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
                         result.earnings().forEach((driver, amount) -> totals.merge(driver, amount, Long::sum));
+                        poolFares += result.poolFareSum();
                     } catch (ExecutionException e) {
                         throw new FileTaskException(task.getKey(), e.getCause());
                     } catch (TimeoutException e) {
