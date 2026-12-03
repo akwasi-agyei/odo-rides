@@ -7,6 +7,9 @@ import com.amalitech.training.odorides.settlement.SettlementService;
 import com.amalitech.training.odorides.settlement.TripLogFiles;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 public final class StressHarness {
     private final SettlementService settlement;
@@ -23,11 +26,13 @@ public final class StressHarness {
         int expWarnings = Integer.parseInt(expected[2]);
         int startingOpens = readers.openedCount();
         int startingCloses = readers.closedCount();
+        List<Path> files = TripLogFiles.list(directory);
+        Map<String, Long> expectedPayouts = null;
         int wrong = 0, crashedRuns = 0, shown = 0;
         for (int i = 0; i < runs; i++) {
             SettlementResult result;
             try {
-                result = settlement.settle(TripLogFiles.list(directory), threads);
+                result = settlement.settle(files, threads);
             } catch (FileTaskException e) {
                 crashedRuns++;
                 wrong++;
@@ -36,13 +41,23 @@ public final class StressHarness {
                 }
                 continue;
             }
+            // Build the reference after a successful run so file task failures are reported by the harness.
+            if (expectedPayouts == null) {
+                expectedPayouts = SequentialPayoutReference.calculate(files);
+            }
             long grand = result.totalPaid();
-            boolean bad = grand != expGrand || result.poolFareSum() != expScalar || result.notes().size() != expWarnings;
+            boolean driverMismatch = !result.earnings().equals(expectedPayouts);
+            boolean bad = grand != expGrand || result.poolFareSum() != expScalar
+                    || result.notes().size() != expWarnings || driverMismatch;
             if (bad) wrong++;
             if (bad && shown++ < 10) {
                 System.out.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
                         + result.poolFareSum() + " (expected " + expScalar + "), pool settlement notes " + result.notes().size()
                         + " (expected " + expWarnings + ")");
+                if (driverMismatch) {
+                    System.out.println("  driver payouts " + new TreeMap<>(result.earnings())
+                            + " (expected " + expectedPayouts + ")");
+                }
             }
         }
         System.out.println("--- " + runs + " runs on " + threads + " threads: " + wrong + " wrong, "
