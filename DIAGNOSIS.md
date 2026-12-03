@@ -16,7 +16,7 @@ Command: `java -cp target/classes BatchTally run`
 | Pool fares collected (pesewas) | 2,916,834 | 2,379,248 |
 | Pool settlement notes | 662 | 485 |
 
-The captured output shows 47 distinct workers throwing `ConcurrentModificationException`. A representative stack trace passed through `ArrayList$Itr.next`, `BatchTally.addWarning` (line 63), and `BatchTally.processFile` (line 53). The job still printed a settlement report.
+The captured output shows 47 distinct workers throwing `ConcurrentModificationException`. A representative stack trace passed through `ArrayList$Itr.next`, `BatchTally.addWarning` (line 63), and `BatchTally.processFile` (line 53). These method names and line numbers refer to the starter snapshot. The job still printed a settlement report.
 
 ### Stress harness
 

@@ -5,6 +5,8 @@ import com.amalitech.training.odorides.settlement.LogReaders;
 import com.amalitech.training.odorides.settlement.SettlementResult;
 import com.amalitech.training.odorides.settlement.SettlementService;
 import com.amalitech.training.odorides.settlement.TripLogFiles;
+import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -15,9 +17,12 @@ public final class StressHarness {
     private final SettlementService settlement;
     private final LogReaders readers;
 
-    public StressHarness(SettlementService settlement, LogReaders readers) {
+    private final PrintStream output;
+
+    public StressHarness(SettlementService settlement, LogReaders readers, PrintStream output) {
         this.settlement = settlement;
         this.readers = readers;
+        this.output = output;
     }
 
     public void run(Path directory, int runs, int threads) throws Exception {
@@ -27,7 +32,12 @@ public final class StressHarness {
         int startingOpens = readers.openedCount();
         int startingCloses = readers.closedCount();
         List<Path> files = TripLogFiles.list(directory);
-        Map<String, Long> expectedPayouts = null;
+        Map<String, Long> expectedPayouts;
+        try {
+            expectedPayouts = SequentialPayoutReference.calculate(files);
+        } catch (IOException e) {
+            throw new IOException("Could not compute sequential payout reference: " + e.getMessage(), e);
+        }
         int wrong = 0, crashedRuns = 0, shown = 0;
         for (int i = 0; i < runs; i++) {
             SettlementResult result;
@@ -37,13 +47,10 @@ public final class StressHarness {
                 crashedRuns++;
                 wrong++;
                 if (shown++ < 10) {
-                    System.out.println("run " + i + ": " + e.getMessage() + " (" + e.getCause() + ")");
+                    output.println("run " + i + ": file task failed");
+                    e.printStackTrace(output);
                 }
                 continue;
-            }
-            // Build the reference after a successful run so file task failures are reported by the harness.
-            if (expectedPayouts == null) {
-                expectedPayouts = SequentialPayoutReference.calculate(files);
             }
             long grand = result.totalPaid();
             boolean driverMismatch = !result.earnings().equals(expectedPayouts);
@@ -51,18 +58,18 @@ public final class StressHarness {
                     || result.notes().size() != expWarnings || driverMismatch;
             if (bad) wrong++;
             if (bad && shown++ < 10) {
-                System.out.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
+                output.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
                         + result.poolFareSum() + " (expected " + expScalar + "), pool settlement notes " + result.notes().size()
                         + " (expected " + expWarnings + ")");
                 if (driverMismatch) {
-                    System.out.println("  driver payouts " + new TreeMap<>(result.earnings())
+                    output.println("  driver payouts " + new TreeMap<>(result.earnings())
                             + " (expected " + expectedPayouts + ")");
                 }
             }
         }
-        System.out.println("--- " + runs + " runs on " + threads + " threads: " + wrong + " wrong, "
+        output.println("--- " + runs + " runs on " + threads + " threads: " + wrong + " wrong, "
                 + crashedRuns + " with a failed file task, " + (runs - wrong) + " correct");
-        System.out.println("--- log readers opened: " + (readers.openedCount() - startingOpens)
+        output.println("--- log readers opened: " + (readers.openedCount() - startingOpens)
                 + ", closed: " + (readers.closedCount() - startingCloses));
     }
 }

@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class CountedLogReader extends BufferedReader {
     private final AtomicInteger closedCount;
-    private boolean closed;
+    private boolean closed; // Each file task exclusively owns its reader.
 
     CountedLogReader(BufferedReader reader, AtomicInteger closedCount) {
         super(reader);

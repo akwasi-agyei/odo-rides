@@ -1,42 +1,25 @@
 # Odo Rides: Daily Driver Settlement
 
-Starter repository for the **Java Advanced** applied lab. Read the lab brief
-alongside this repository; it explains the business, what you must deliver, and how
-your work is assessed.
+Odo Rides reads the day's trip logs and reports earnings per driver, total pool fares and distinct pool notes, and total payouts in pesewas. The settlement processes files concurrently and publishes a report after every file succeeds. Invalid records identify their file and line.
 
-## What this is
+## Build and run
 
-This is the settlement job that reads the day's trip logs and totals what each driver earned, at different shares for standard and pool rides. It passes casual use, but under load it is unreliable: the totals are
-sometimes wrong, now and then it crashes, and it leaks resources the longer it runs.
-Your job is to work out why, fix it properly, and prove it is fixed, without changing
-what it reports.
-
-## Running it
-
-Plain Java, no external dependencies. You need JDK 21. Sample data is already in `data/`.
+Use JDK 21 and Maven. Run these commands from the repository root with the bundled logs in `data/`.
 
 ```bash
-javac -d target/classes -sourcepath src/main/java src/main/java/BatchTally.java
-
-# run the job once and print the driver earnings
+mvn verify
 java -cp target/classes BatchTally run
-
-# reproduce the failures: runs the job many times and compares each result
-# with the known correct answer (default 200 runs on 16 threads)
 java -cp target/classes BatchTally stress
-java -cp target/classes BatchTally stress 500 8     # runs, then threads
-
-# regenerate the sample data (optional; rewrites data/ and the expected answer)
-java -cp target/classes BatchTally generate
+java -cp target/classes BatchTally stress 500 8
 ```
 
-Run `stress` first, before changing anything. It is your evidence: note how many runs
-come out wrong, how many had a worker thread crash, and the count of log readers opened
-and closed. Run it again after each fix.
+`mvn verify` compiles the project and runs the JUnit tests. GitHub Actions runs the same Maven verification on pushes and pull requests. The application has no external runtime dependencies.
 
-## What to hand in
+The normal report uses 8 workers by default. Pass a thread count after `run` to override it. Stress mode defaults to 200 runs on 16 threads and accepts the run count followed by the thread count. It checks each driver's payout against a sequential calculation, checks batch totals against `data/EXPECTED.txt`, and reports how many settlement readers opened and closed.
 
-See the lab brief: DIAGNOSIS.md, committed before your first code change and using the
-stress results as evidence; a corrected version that is right under load, with before and
-after stress results; a short design rationale; and one improvement. You will talk
-through your work in a live review.
+To regenerate the sample dataset, run `java -cp target/classes BatchTally generate`. This replaces the logs and expected totals under `data/`.
+
+## Lab evidence
+
+- [Starter diagnosis and stress evidence](DIAGNOSIS.md)
+- [Final design and verification](DESIGN.md)
