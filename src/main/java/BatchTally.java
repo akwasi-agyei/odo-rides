@@ -36,10 +36,13 @@ public class BatchTally {
     }
 
     // Read one log file and add its records to the shared tallies.
-    void processFile(Path f) {
+    void processFile(Path f) throws IOException, InterruptedException {
         try (BufferedReader r = openLog(f)) {
             String line;
             while ((line = r.readLine()) != null) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedException("File processing interrupted");
+                }
                 String[] p = line.split(",");
                 String key = p[0];
                 String id = p[1];
@@ -53,8 +56,6 @@ public class BatchTally {
                     addWarning("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
                 }
             }
-        } catch (IOException e) {
-            System.out.println("could not read " + f + ": " + e.getMessage());
         }
     }
 
@@ -68,13 +69,44 @@ public class BatchTally {
 
     long tally(int threads) throws Exception {
         totals.clear(); poolFares = 0; warnings.clear();
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        for (Path f : listData()) pool.execute(() -> processFile(f));
-        pool.shutdown();
-        pool.awaitTermination(1, TimeUnit.MINUTES);
+        processFiles(listData(), threads);
         long grand = 0;
         for (long v : totals.values()) grand += v;
         return grand;
+    }
+
+    private void processFiles(List<Path> files, int threads)
+            throws FileTaskException, InterruptedException, TimeoutException {
+        Map<Path, Future<Void>> tasks = new LinkedHashMap<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(1);
+            try {
+                for (Path file : files) {
+                    tasks.put(file, pool.submit(() -> {
+                        processFile(file);
+                        return null;
+                    }));
+                }
+                for (var task : tasks.entrySet()) {
+                    try {
+                        task.getValue().get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                    } catch (ExecutionException e) {
+                        throw new FileTaskException(task.getKey(), e.getCause());
+                    } catch (TimeoutException e) {
+                        throw new TimeoutException("Settlement timed out waiting for " + task.getKey());
+                    }
+                }
+            } catch (FileTaskException | InterruptedException | TimeoutException | RuntimeException e) {
+                tasks.values().forEach(task -> task.cancel(true));
+                throw e;
+            }
+        }
+    }
+
+    private static final class FileTaskException extends Exception {
+        FileTaskException(Path file, Throwable cause) {
+            super("Could not process " + file, cause);
+        }
     }
 
     void runOnce() throws Exception {
@@ -146,30 +178,35 @@ public class BatchTally {
 
     // ---------------------------------------------------------------- stress
     static void stress(int runs, int threads) throws Exception {
-        String[] e = Files.readString(DATA.resolve("EXPECTED.txt")).trim().split(",");
-        long expGrand = Long.parseLong(e[0]), expScalar = Long.parseLong(e[1]);
-        int expWarnings = Integer.parseInt(e[2]);
-        AtomicInteger crashedWorkers = new AtomicInteger();
-        Thread.setDefaultUncaughtExceptionHandler((t, ex) -> crashedWorkers.incrementAndGet());
+        String[] expected = Files.readString(DATA.resolve("EXPECTED.txt")).trim().split(",");
+        long expGrand = Long.parseLong(expected[0]), expScalar = Long.parseLong(expected[1]);
+        int expWarnings = Integer.parseInt(expected[2]);
         READERS_OPENED.set(0);
         READERS_CLOSED.set(0);
         int wrong = 0, crashedRuns = 0, shown = 0;
         for (int i = 0; i < runs; i++) {
-            int before = crashedWorkers.get();
             BatchTally job = new BatchTally();
-            long grand = job.tally(threads);
-            boolean crashed = crashedWorkers.get() > before;
+            long grand;
+            try {
+                grand = job.tally(threads);
+            } catch (FileTaskException e) {
+                crashedRuns++;
+                wrong++;
+                if (shown++ < 10) {
+                    System.out.println("run " + i + ": " + e.getMessage() + " (" + e.getCause() + ")");
+                }
+                continue;
+            }
             boolean bad = grand != expGrand || job.poolFares != expScalar || job.warnings.size() != expWarnings;
-            if (crashed) crashedRuns++;
             if (bad) wrong++;
-            if ((crashed || bad) && shown++ < 10) {
+            if (bad && shown++ < 10) {
                 System.out.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
                         + job.poolFares + " (expected " + expScalar + "), pool settlement notes " + job.warnings.size()
-                        + " (expected " + expWarnings + ")" + (crashed ? ", a worker thread crashed" : ""));
+                        + " (expected " + expWarnings + ")");
             }
         }
         System.out.println("--- " + runs + " runs on " + threads + " threads: " + wrong + " wrong, "
-                + crashedRuns + " with a crashed worker, " + (runs - wrong) + " correct");
+                + crashedRuns + " with a failed file task, " + (runs - wrong) + " correct");
         System.out.println("--- log readers opened: " + READERS_OPENED.get() + ", closed: " + READERS_CLOSED.get());
     }
 }
